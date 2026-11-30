@@ -1,4 +1,5 @@
-from datetime import datetime
+import logging
+
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -12,6 +13,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from backend.database import SessionLocal
 from backend.auth_routes import get_current_user
 
+
+logger = logging.getLogger("zenex.chat")
 
 router = APIRouter(
     prefix="/chat",
@@ -33,7 +36,7 @@ def get_db():
 
 
 # --------------------------------------------------
-# VALID TOOL MODES
+# VALID VALUES
 # --------------------------------------------------
 
 VALID_MODES = {
@@ -46,6 +49,15 @@ VALID_MODES = {
     "convert",
 }
 
+VALID_REPLY_LANGUAGES = {
+    "English",
+    "Tamil",
+    "Hindi",
+    "Telugu",
+    "Malayalam",
+    "Kannada",
+}
+
 
 # --------------------------------------------------
 # REQUEST MODELS
@@ -54,6 +66,7 @@ VALID_MODES = {
 class ConversationCreate(BaseModel):
     title: str = Field(default="New Chat", max_length=255)
     mode: str = Field(default="generate", max_length=20)
+    reply_language: str = Field(default="English", max_length=20)
 
 
 class MessageCreate(BaseModel):
@@ -98,16 +111,33 @@ def create_conversation(
             detail="Invalid tool mode"
         )
 
+    if request.reply_language not in VALID_REPLY_LANGUAGES:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid reply language"
+        )
+
     try:
         result = db.execute(
             text("""
-                INSERT INTO conversations (user_id, title, mode)
-                VALUES (:user_id, :title, :mode)
+                INSERT INTO conversations (
+                    user_id,
+                    title,
+                    mode,
+                    reply_language
+                )
+                VALUES (
+                    :user_id,
+                    :title,
+                    :mode,
+                    :reply_language
+                )
             """),
             {
                 "user_id": user_id,
                 "title": request.title,
-                "mode": request.mode
+                "mode": request.mode,
+                "reply_language": request.reply_language
             }
         )
 
@@ -119,11 +149,17 @@ def create_conversation(
             "success": True,
             "conversation_id": conversation_id,
             "title": request.title,
-            "mode": request.mode
+            "mode": request.mode,
+            "reply_language": request.reply_language
         }
 
-    except SQLAlchemyError:
+    except SQLAlchemyError as error:
         db.rollback()
+
+        logger.exception(
+            "Failed to create conversation: %s",
+            error
+        )
 
         raise HTTPException(
             status_code=500,
@@ -155,6 +191,7 @@ def get_conversations(
                     id,
                     title,
                     mode,
+                    reply_language,
                     created_at,
                     updated_at
                 FROM conversations
@@ -174,7 +211,14 @@ def get_conversations(
             "conversations": conversations
         }
 
-    except SQLAlchemyError:
+    except SQLAlchemyError as error:
+        db.rollback()
+
+        logger.exception(
+            "Failed to retrieve conversations: %s",
+            error
+        )
+
         raise HTTPException(
             status_code=500,
             detail="Failed to retrieve conversations"
@@ -250,7 +294,17 @@ def get_messages(
             "messages": messages
         }
 
-    except SQLAlchemyError:
+    except HTTPException:
+        raise
+
+    except SQLAlchemyError as error:
+        db.rollback()
+
+        logger.exception(
+            "Failed to retrieve messages: %s",
+            error
+        )
+
         raise HTTPException(
             status_code=500,
             detail="Failed to retrieve messages"
@@ -258,7 +312,7 @@ def get_messages(
 
 
 # --------------------------------------------------
-# SAVE MESSAGE
+# SAVE MESSAGE (USER MESSAGES ONLY FROM THE FRONTEND)
 # --------------------------------------------------
 
 @router.post("/conversations/{conversation_id}/messages")
@@ -333,7 +387,6 @@ def save_message(
 
         message_id = result.lastrowid
 
-        # Update conversation activity
         db.execute(
             text("""
                 UPDATE conversations
@@ -343,7 +396,7 @@ def save_message(
             {"conversation_id": conversation_id}
         )
 
-        # Automatically generate title from first user message
+        # Set the chat title from the first user message
         if request.role == "user":
             db.execute(
                 text("""
@@ -365,8 +418,16 @@ def save_message(
             "message_id": message_id
         }
 
-    except SQLAlchemyError:
+    except HTTPException:
+        raise
+
+    except SQLAlchemyError as error:
         db.rollback()
+
+        logger.exception(
+            "Failed to save message: %s",
+            error
+        )
 
         raise HTTPException(
             status_code=500,
@@ -418,8 +479,16 @@ def delete_conversation(
             "message": "Conversation deleted successfully"
         }
 
-    except SQLAlchemyError:
+    except HTTPException:
+        raise
+
+    except SQLAlchemyError as error:
         db.rollback()
+
+        logger.exception(
+            "Failed to delete conversation: %s",
+            error
+        )
 
         raise HTTPException(
             status_code=500,

@@ -90,6 +90,90 @@ Do not write long explanations.
 Do not claim speed improvements unless benchmark data was provided.
 """
 
+# --------------------------------------------------
+# REPLY LANGUAGE
+# --------------------------------------------------
+
+REPLY_LANGUAGE_INFO = {
+    "English": {
+        "native": "English",
+        "script": "Latin (English)",
+    },
+    "Tamil": {
+        "native": "தமிழ்",
+        "script": "Tamil script",
+    },
+    "Hindi": {
+        "native": "हिन्दी",
+        "script": "Devanagari script",
+    },
+    "Telugu": {
+        "native": "తెలుగు",
+        "script": "Telugu script",
+    },
+    "Malayalam": {
+        "native": "മലയാളം",
+        "script": "Malayalam script",
+    },
+    "Kannada": {
+        "native": "ಕನ್ನಡ",
+        "script": "Kannada script",
+    },
+}
+
+REPLY_LANGUAGES = set(REPLY_LANGUAGE_INFO.keys())
+
+# One short sample sentence per language, so the model sees the exact script
+REPLY_LANGUAGE_SAMPLES = {
+    "Tamil": "இது ஒரு எளிய விளக்கம்.",
+    "Hindi": "यह एक सरल व्याख्या है।",
+    "Telugu": "ఇది ఒక సులభమైన వివరణ.",
+    "Malayalam": "ഇതൊരു ലളிതമായ വിവരണമാണ്.",
+    "Kannada": "ಇದು ಒಂದು ಸರಳ ವಿವರಣೆ.",
+}
+
+
+def build_language_rule(reply_language="English"):
+    """
+    Returns an extra instruction for non-English replies.
+    Names the language and its script, gives a sample sentence,
+    and forbids the other languages, because the model often mixes
+    up related South Indian languages.
+    Code, identifiers, and code comments stay in English.
+    Required section headings stay in English so Optimize output
+    and Show Diff still work.
+    """
+
+    if reply_language not in REPLY_LANGUAGES or reply_language == "English":
+        return ""
+
+    info = REPLY_LANGUAGE_INFO[reply_language]
+
+    others = [
+        name for name in sorted(REPLY_LANGUAGES)
+        if name not in ("English", reply_language)
+    ]
+
+    sample = REPLY_LANGUAGE_SAMPLES.get(reply_language, "")
+
+    return f"""
+
+REPLY LANGUAGE RULE (mandatory):
+
+Write all explanations, summaries, and descriptive text in
+{reply_language} ({info["native"]}) using {info["script"]} only.
+
+Example of the correct script: "{sample}"
+
+Do NOT write in {", ".join(others)}, even though they are related languages.
+Do NOT write explanations in English. Only code, identifiers, and code
+comments stay in English.
+If a word has no common {reply_language} equivalent, keep the English word
+inside the {reply_language} sentence.
+
+Keep these section headings exactly in English: "Optimized Code", "Summary",
+"Improvements Made", and "Performance Notes".
+"""
 
 # --------------------------------------------------
 # MODE INSTRUCTIONS
@@ -457,16 +541,13 @@ def run_coding_agent(
     file_ids=None,
     mode="generate",
     uploaded_context="",
-    conversation_history=None
+    conversation_history=None,
+    reply_language="English"
 ):
 
     start_time = time.perf_counter()
 
     try:
-
-        # ------------------------------------------
-        # VALIDATE QUESTION
-        # ------------------------------------------
 
         if not question or not question.strip():
 
@@ -480,10 +561,6 @@ def run_coding_agent(
 
         question = question.strip()
 
-        # ------------------------------------------
-        # PREPARE PROMPT
-        # ------------------------------------------
-
         final_prompt = prepare_agent_prompt(
             question=question,
             mode=mode,
@@ -492,9 +569,7 @@ def run_coding_agent(
             conversation_history=conversation_history
         )
 
-        # ------------------------------------------
-        # GENERATE RESPONSE
-        # ------------------------------------------
+        final_prompt = final_prompt + build_language_rule(reply_language)
 
         result = generate_response(
             prompt=final_prompt,
@@ -502,10 +577,6 @@ def run_coding_agent(
             auto_fallback=auto_fallback,
             context=""
         )
-
-        # ------------------------------------------
-        # RESPONSE EXTRACTION
-        # ------------------------------------------
 
         if isinstance(result, dict):
 
@@ -539,10 +610,6 @@ def run_coding_agent(
 
             errors = []
 
-        # ------------------------------------------
-        # TOTAL RESPONSE TIME
-        # ------------------------------------------
-
         total_time = round(
             time.perf_counter() - start_time,
             2
@@ -553,10 +620,6 @@ def run_coding_agent(
             active_model,
             total_time
         )
-
-        # ------------------------------------------
-        # FINAL OUTPUT
-        # ------------------------------------------
 
         return {
             "response": answer,

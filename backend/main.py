@@ -56,8 +56,12 @@ from backend.chat_routes import router as chat_router
 # Code tools (syntax check)
 from backend.code_routes import router as code_router
 
-# Coding agent
-from coding_agent import prepare_agent_prompt
+# Coding agent (prompts and reply language)
+from coding_agent import (
+    prepare_agent_prompt,
+    build_language_rule,
+    REPLY_LANGUAGES
+)
 
 # File extraction
 from rag_engine import extract_text, SUPPORTED_EXTENSIONS
@@ -367,6 +371,8 @@ async def coding_agent_api(
 
     auto_fallback: bool = Form(False),
 
+    reply_language: str = Form("English"),
+
     conversation_id: int = Form(...),
 
     file: UploadFile | None = File(None),
@@ -412,6 +418,17 @@ async def coding_agent_api(
             raise HTTPException(
                 status_code=400,
                 detail="Unsupported model selected."
+            )
+
+        # =================================================
+        # VALIDATE REPLY LANGUAGE
+        # =================================================
+
+        if reply_language not in REPLY_LANGUAGES:
+
+            raise HTTPException(
+                status_code=400,
+                detail="Unsupported reply language."
             )
 
         # =================================================
@@ -536,10 +553,14 @@ async def coding_agent_api(
             conversation_history=conversation_history
         )
 
+        # Adds the reply language instruction. Empty for English.
+        final_prompt = final_prompt + build_language_rule(reply_language)
+
         logger.info(
             "Agent prompt prepared | "
-            "History messages=%s",
-            len(conversation_history)
+            "History messages=%s | Reply language=%s",
+            len(conversation_history),
+            reply_language
         )
 
         # =================================================
@@ -687,15 +708,7 @@ async def startup_event():
     )
 
     logger.info(
-        "Conversation Context: Enabled"
-    )
-
-    logger.info(
-        "Uploaded Files: Enabled"
-    )
-
-    logger.info(
-        "Coding Agent: Enabled"
+        "Reply Language: Enabled"
     )
 
     logger.info(

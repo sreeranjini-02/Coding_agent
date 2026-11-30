@@ -33,15 +33,18 @@ const MODELS = [
 
 // Languages and the frameworks offered for each one
 const FRAMEWORKS = {
-  Python: ["None", "Django", "Flask", "FastAPI", "pandas"],
-  JavaScript: ["None", "React", "Node.js / Express", "Vue"],
-  TypeScript: ["None", "React", "Node.js / Express"],
-  Java: ["None", "Spring Boot"],
-  "C#": ["None", "ASP.NET Core"],
-  SQL: ["None", "PostgreSQL", "MySQL"],
+  Python: ["Django", "Flask", "FastAPI", "pandas"],
+  JavaScript: ["React", "Node.js / Express", "Vue"],
+  TypeScript: ["React", "Node.js / Express"],
+  Java: ["Spring Boot"],
+  "C#": ["ASP.NET Core"],
+  SQL: ["PostgreSQL", "MySQL"],
 };
 
-const LANGUAGE_OPTIONS = ["Auto", ...Object.keys(FRAMEWORKS)];
+const LANGUAGE_OPTIONS = Object.keys(FRAMEWORKS);
+
+// Languages the explanations can be written in (code stays in English)
+const REPLY_LANGUAGES = ["English", "Tamil", "Hindi", "Telugu", "Malayalam", "Kannada"];
 
 // Plain text file types that are read directly in the browser
 const TEXT_PREVIEW_EXTENSIONS = [
@@ -149,11 +152,12 @@ export default function CodingAgent() {
   const [mode, setMode] = useState("generate");
   const [model, setModel] = useState("gemini-3.5-flash-lite");
   const [autoFallback, setAutoFallback] = useState(true);
+  const [replyLanguage, setReplyLanguage] = useState("English");
   const [selectedFile, setSelectedFile] = useState(null);
   const [filePreview, setFilePreview] = useState(null);
   const [previewOpen, setPreviewOpen] = useState(true);
-  const [language, setLanguage] = useState("Auto");
-  const [framework, setFramework] = useState("None");
+  const [language, setLanguage] = useState("");
+  const [framework, setFramework] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -376,7 +380,7 @@ export default function CodingAgent() {
   const createConversation = async () => {
     const response = await apiFetch("/chat/conversations", {
       method: "POST",
-      json: { title: "New Chat", mode },
+      json: { title: "New Chat", mode, reply_language: replyLanguage },
     });
     const data = await response.json();
 
@@ -403,9 +407,9 @@ export default function CodingAgent() {
   // The chat shows and saves only what the user typed.
   const buildModelPrompt = (text) => {
     if (mode !== "generate" && mode !== "convert") return text;
-    if (language === "Auto") return text;
+    if (!language) return text;
 
-    const using = framework !== "None" ? ` using ${framework}` : "";
+    const using = framework ? ` using ${framework}` : "";
     const instruction =
       mode === "convert"
         ? `Convert the code to ${language}${using}.`
@@ -480,6 +484,7 @@ export default function CodingAgent() {
       formData.append("mode", mode);
       formData.append("model", model);
       formData.append("auto_fallback", String(autoFallback));
+      formData.append("reply_language", replyLanguage);
       formData.append("conversation_id", String(activeId));
 
       if (fileToUpload) {
@@ -571,6 +576,7 @@ export default function CodingAgent() {
     setSelectedFile(null);
     setConversationId(conv.id);
     setMode(conv.mode || "generate");
+    setReplyLanguage(conv.reply_language || "English");
     setMessages([]);
     setOpenDiffs({});
 
@@ -626,12 +632,48 @@ export default function CodingAgent() {
   // KEYBOARD
   // --------------------------------------------------
 
+  // Enter sends, Shift+Enter adds a line. Ctrl/Cmd+Enter is handled
+  // by the window listener below, so it isn't sent twice.
   const handleKeyDown = (event) => {
+    if (event.ctrlKey || event.metaKey) return;
+
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       sendMessage();
     }
   };
+
+  // Shortcuts:
+  //   Ctrl+Enter  send message
+  //   Ctrl+K      new chat
+  //   Alt+1..7    switch to a tool (Chrome reserves Ctrl+1..8 for tabs)
+  // This listener is re-attached on every render, so it always sees
+  // the latest prompt, loading state, and functions.
+  useEffect(() => {
+    const handleShortcut = (event) => {
+      if (event.ctrlKey && event.key === "Enter") {
+        event.preventDefault();
+        sendMessage();
+        return;
+      }
+
+      if (event.ctrlKey && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        newChat();
+        textareaRef.current?.focus();
+        return;
+      }
+
+      if (event.altKey && /^[1-7]$/.test(event.key)) {
+        event.preventDefault();
+        const tool = MODES[Number(event.key) - 1];
+        if (tool) selectTool(tool.id);
+      }
+    };
+
+    window.addEventListener("keydown", handleShortcut);
+    return () => window.removeEventListener("keydown", handleShortcut);
+  });
 
   const showLanguagePicker = mode === "generate" || mode === "convert";
 
@@ -659,7 +701,7 @@ export default function CodingAgent() {
           </button>
         </div>
 
-        <button className="sidebar-new-chat" onClick={newChat}>
+        <button className="sidebar-new-chat" onClick={newChat} title="New chat (Ctrl+K)">
           <span>＋</span>
           {sidebarOpen && <span>New chat</span>}
         </button>
@@ -669,11 +711,12 @@ export default function CodingAgent() {
             <div className="sidebar-section-title">CODING TOOLS</div>
 
             <div className="sidebar-tools">
-              {MODES.map((item) => (
+              {MODES.map((item, index) => (
                 <button
                   key={item.id}
                   className={`sidebar-tool ${mode === item.id ? "selected" : ""}`}
                   onClick={() => selectTool(item.id)}
+                  title={`${item.label} (Alt+${index + 1})`}
                 >
                   <span>{item.icon}</span>
                   {item.label}
@@ -1029,26 +1072,30 @@ export default function CodingAgent() {
                       value={language}
                       onChange={(event) => {
                         setLanguage(event.target.value);
-                        setFramework("None");
+                        setFramework("");
                       }}
                       title={mode === "convert" ? "Convert to" : "Language"}
                     >
+                      <option value="" disabled>
+                        {mode === "convert" ? "Convert to" : "Language"}
+                      </option>
                       {LANGUAGE_OPTIONS.map((item) => (
                         <option key={item} value={item}>
-                          {mode === "convert" && item !== "Auto"
-                            ? `To ${item}`
-                            : item}
+                          {mode === "convert" ? `To ${item}` : item}
                         </option>
                       ))}
                     </select>
 
-                    {FRAMEWORKS[language] && (
+                    {language && (
                       <select
                         className="composer-select"
                         value={framework}
                         onChange={(event) => setFramework(event.target.value)}
                         title="Framework"
                       >
+                        <option value="" disabled>
+                          Framework
+                        </option>
                         {FRAMEWORKS[language].map((item) => (
                           <option key={item} value={item}>
                             {item}
@@ -1058,6 +1105,20 @@ export default function CodingAgent() {
                     )}
                   </>
                 )}
+
+                <select
+                  className="composer-select"
+                  value={replyLanguage}
+                  onChange={(event) => setReplyLanguage(event.target.value)}
+                  title="Reply language"
+                  disabled={loading}
+                >
+                  {REPLY_LANGUAGES.map((item) => (
+                    <option key={item} value={item}>
+                      {item}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <button
@@ -1069,7 +1130,7 @@ export default function CodingAgent() {
                     sendMessage();
                   }
                 }}
-                title={loading ? "Stop" : "Send"}
+                title={loading ? "Stop" : "Send (Enter or Ctrl+Enter)"}
               >
                 {loading ? "■" : "↑"}
               </button>
