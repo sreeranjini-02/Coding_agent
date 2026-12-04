@@ -43,11 +43,11 @@ from backend.auth_routes import (
 # File routes and storage
 from backend.file_routes import (
     router as file_router,
-    store_uploaded_file
+    store_uploaded_file,
+    get_db
 )
 
 # Database
-from backend.file_routes import get_db
 from backend.database import SessionLocal
 
 # Chat history
@@ -55,6 +55,29 @@ from backend.chat_routes import router as chat_router
 
 # Code tools (syntax check)
 from backend.code_routes import router as code_router
+
+# User settings, profile details, and admin
+from backend.settings_routes import router as settings_router
+from backend.profile_routes import router as profile_router
+from backend.admin_routes import router as admin_router
+
+# Work done without the model
+from backend.local_tools import is_trivial_prompt
+from backend.local_answers import find_local_answer
+from backend.code_outline import python_outline
+from backend.welcome import build_welcome
+
+# Reply cache and usage control
+from backend.reply_cache import (
+    build_cache_key,
+    get_cached_reply,
+    store_cached_reply,
+)
+from backend.token_budget import estimate_tokens
+from backend.usage_log import within_daily_limit, record_usage
+
+# Local RAG (embeddings and vector search, no API call)
+from backend.vector_store import _load as load_vector_store, index_file, search_file
 
 # Coding agent (prompts and reply language)
 from coding_agent import (
@@ -103,7 +126,7 @@ if not JWT_SECRET_KEY:
 
 
 # =====================================================
-# ALLOWED MODELS
+# ALLOWED MODELS (must match llm_service.AVAILABLE_MODELS)
 # =====================================================
 
 ALLOWED_MODELS = {
@@ -172,7 +195,8 @@ app.add_middleware(
     # Lets the browser read these custom response headers
     expose_headers=[
         "X-Active-Model",
-        "X-Fallback-Used"
+        "X-Fallback-Used",
+        "X-Cache"
     ]
 )
 
@@ -188,6 +212,12 @@ app.include_router(file_router)
 app.include_router(chat_router)
 
 app.include_router(code_router)
+
+app.include_router(settings_router)
+
+app.include_router(profile_router)
+
+app.include_router(admin_router)
 
 
 # =====================================================
@@ -215,6 +245,16 @@ def health_check():
         "status": "healthy",
         "application": "AI Coding Agent"
     }
+
+
+# =====================================================
+# WELCOME (no model call)
+# =====================================================
+
+@app.get("/welcome")
+def welcome(current_user=Depends(get_current_user)):
+
+    return build_welcome(current_user["id"])
 
 
 # =====================================================
@@ -357,6 +397,57 @@ def save_assistant_reply(
 
 
 # =====================================================
+# SHARED STREAM HEADERS
+# =====================================================
+
+def stream_headers(model_name, fallback_used, cache_status):
+
+    return {
+        "Cache-Control": "no-cache",
+        "X-Accel-Buffering": "no",
+        "X-Active-Model": model_name,
+        "X-Fallback-Used": "true" if fallback_used else "false",
+        "X-Cache": cache_status,
+    }
+
+
+# =====================================================
+# FIXED REPLY (no model call, saved to chat history)
+# =====================================================
+
+def fixed_reply(text_value, conversation_id, user_id, start_time):
+
+    def generator():
+
+        yield text_value
+
+        try:
+
+            save_assistant_reply(
+                conversation_id=conversation_id,
+                user_id=user_id,
+                content=text_value,
+                model_name="local",
+                response_time=round(
+                    time.perf_counter() - start_time,
+                    2
+                ),
+            )
+
+        except Exception:
+
+            logger.exception(
+                "Saving the fixed reply failed"
+            )
+
+    return StreamingResponse(
+        generator(),
+        media_type="text/plain",
+        headers=stream_headers("local", False, "local"),
+    )
+
+
+# =====================================================
 # CODING AGENT API
 # =====================================================
 
@@ -404,11 +495,6 @@ async def coding_agent_api(
                 detail="Invalid authentication token"
             )
 
-        logger.info(
-            "Authenticated user ID: %s",
-            user_id
-        )
-
         # =================================================
         # VALIDATE MODEL
         # =================================================
@@ -443,6 +529,50 @@ async def coding_agent_api(
             )
 
         prompt = prompt.strip()
+
+        # =================================================
+        # NO-MODEL SHORTCUTS (checked in this order)
+        # =================================================
+
+        # 1. Greetings and very short input
+        if not file and is_trivial_prompt(prompt):
+
+            return fixed_reply(
+                "Hi! Tell me what code you need help with, "
+                "and I'll get started.",
+                conversation_id,
+                user_id,
+                start_time,
+            )
+
+        # 2. Common questions from the lookup table
+        if not file:
+
+            local_answer = find_local_answer(prompt)
+
+            if local_answer:
+
+                return fixed_reply(
+                    local_answer,
+                    conversation_id,
+                    user_id,
+                    start_time,
+                )
+
+        # 3. Explain of pasted Python: show the outline only.
+        #    "Explain more" in the text means the user asked for the full model answer.
+        if not file and mode == "explain" and "explain more" not in prompt.lower():
+
+            outline = python_outline(prompt)
+
+            if outline:
+
+                return fixed_reply(
+                    outline + "\n\nClick 'Explain more' for a full walkthrough.",
+                    conversation_id,
+                    user_id,
+                    start_time,
+                )
 
         # =================================================
         # FETCH CONVERSATION HISTORY
@@ -501,16 +631,6 @@ async def coding_agent_api(
                 db=db
             )
 
-            logger.info(
-                "File saved successfully: %s",
-                filename
-            )
-
-            logger.info(
-                "Stored filename: %s",
-                file_data["stored_filename"]
-            )
-
             stored_path = Path(
                 file_data["file_path"]
             )
@@ -533,14 +653,37 @@ async def coding_agent_api(
                     detail="No readable content found in uploaded file."
                 )
 
-            uploaded_context = uploaded_context[:30000]
-
             logger.info(
-                "File content extracted successfully | "
-                "Filename=%s | Characters=%s",
+                "File content extracted | Filename=%s | Characters=%s",
                 filename,
                 len(uploaded_context)
             )
+
+            # RAG: index the file locally, then keep only the matching chunks.
+            # Optimize and Convert need the whole code, so they skip retrieval.
+            file_id = file_data["file_id"]
+
+            try:
+
+                index_file(user_id, file_id, uploaded_context)
+
+                if mode.lower() not in ("optimize", "convert"):
+
+                    relevant = search_file(
+                        user_id,
+                        file_id,
+                        prompt,
+                        top_k=4
+                    )
+
+                    if relevant.strip():
+                        uploaded_context = relevant
+
+            except Exception:
+
+                logger.exception(
+                    "RAG indexing failed, using the full file text"
+                )
 
         # =================================================
         # PREPARE AGENT PROMPT WITH HISTORY
@@ -564,6 +707,68 @@ async def coding_agent_api(
         )
 
         # =================================================
+        # REPLY CACHE (skip Gemini for an identical recent request)
+        # =================================================
+
+        cache_key = build_cache_key(final_prompt, model)
+
+        cached = get_cached_reply(cache_key)
+
+        if cached:
+
+            logger.info(
+                "Cache hit | Conversation=%s | Model=%s",
+                conversation_id,
+                cached["model_name"]
+            )
+
+            def cached_generator():
+
+                yield cached["content"]
+
+                try:
+
+                    save_assistant_reply(
+                        conversation_id=conversation_id,
+                        user_id=user_id,
+                        content=cached["content"],
+                        model_name=cached["model_name"],
+                        response_time=round(
+                            time.perf_counter() - start_time,
+                            2
+                        ),
+                    )
+
+                except Exception:
+
+                    logger.exception(
+                        "Saving the cached reply failed"
+                    )
+
+            return StreamingResponse(
+                cached_generator(),
+                media_type="text/plain",
+                headers=stream_headers(
+                    cached["model_name"],
+                    False,
+                    "hit"
+                ),
+            )
+
+        # =================================================
+        # DAILY TOKEN LIMIT (checked before any model call)
+        # =================================================
+
+        estimated_input = estimate_tokens(final_prompt)
+
+        if not within_daily_limit(user_id, estimated_input):
+
+            raise HTTPException(
+                status_code=429,
+                detail="Daily token limit reached. Try again tomorrow."
+            )
+
+        # =================================================
         # OPEN STREAM (retries overloaded models, then falls back)
         # =================================================
 
@@ -572,7 +777,8 @@ async def coding_agent_api(
             stream_info = open_stream_with_fallback(
                 prompt=final_prompt,
                 selected_model=model,
-                auto_fallback=auto_fallback
+                auto_fallback=auto_fallback,
+                mode=mode,
             )
 
         except RuntimeError:
@@ -630,6 +836,22 @@ async def coding_agent_api(
                         ),
                     )
 
+                    # Cache and usage run only after a successful save
+                    store_cached_reply(
+                        cache_key,
+                        active_model,
+                        full_response,
+                    )
+
+                    record_usage(
+                        user_id=user_id,
+                        conversation_id=conversation_id,
+                        model_name=active_model,
+                        mode=mode,
+                        input_tokens=estimated_input,
+                        output_tokens=estimate_tokens(full_response),
+                    )
+
                     logger.info(
                         "Reply saved | Conversation=%s | Model=%s",
                         conversation_id,
@@ -645,12 +867,11 @@ async def coding_agent_api(
         return StreamingResponse(
             response_generator(),
             media_type="text/plain",
-            headers={
-                "Cache-Control": "no-cache",
-                "X-Accel-Buffering": "no",
-                "X-Active-Model": active_model,
-                "X-Fallback-Used": "true" if fallback_used else "false"
-            }
+            headers=stream_headers(
+                active_model,
+                fallback_used,
+                "miss"
+            ),
         )
 
     except HTTPException:
@@ -685,31 +906,17 @@ async def startup_event():
     )
 
     logger.info(
-        "Authentication: Enabled"
+        "Model-call reduction: local shortcuts, reply cache, daily limit, local RAG: Enabled"
     )
 
-    logger.info(
-        "Google OAuth: %s",
-        "Enabled"
-        if os.getenv("GOOGLE_CLIENT_ID")
-        and os.getenv("GOOGLE_CLIENT_SECRET")
-        else "Not configured"
-    )
-
-    logger.info(
-        "Microsoft OAuth: %s",
-        "Enabled"
-        if os.getenv("MICROSOFT_CLIENT_ID")
-        else "Not configured"
-    )
-
-    logger.info(
-        "MySQL Chat History: Enabled"
-    )
-
-    logger.info(
-        "Reply Language: Enabled"
-    )
+    # Load the local embedding model before the first request,
+    # so the first upload is not slow and no load happens mid-request
+    try:
+        load_vector_store()
+    except Exception:
+        logger.exception(
+            "Vector store could not be loaded at startup"
+        )
 
     logger.info(
         "Frontend: %s",

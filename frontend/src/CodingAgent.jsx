@@ -44,7 +44,14 @@ const FRAMEWORKS = {
 const LANGUAGE_OPTIONS = Object.keys(FRAMEWORKS);
 
 // Languages the explanations can be written in (code stays in English)
-const REPLY_LANGUAGES = ["English", "Tamil", "Hindi", "Telugu", "Malayalam", "Kannada"];
+const REPLY_LANGUAGES = [
+  "English",
+  "Tamil",
+  "Hindi",
+  "Telugu",
+  "Malayalam",
+  "Kannada",
+];
 
 // Plain text file types that are read directly in the browser
 const TEXT_PREVIEW_EXTENSIONS = [
@@ -60,9 +67,21 @@ const POLITE = "^\\s*(please\\s+|kindly\\s+|can you\\s+|could you\\s+)?";
 
 // Order matters: the most specific patterns come first
 const TOOL_PATTERNS = [
-  { id: "tests", re: new RegExp(POLITE + "(generate|write|create|add)\\b.*\\btests?\\b", "i") },
-  { id: "optimize", re: new RegExp(POLITE + "(optimi[sz]e|make (this|it|the code) (faster|more efficient))\\b", "i") },
-  { id: "debug", re: new RegExp(POLITE + "(debug|fix (this|the|my) (bug|error|code))\\b", "i") },
+  {
+    id: "tests",
+    re: new RegExp(POLITE + "(generate|write|create|add)\\b.*\\btests?\\b", "i"),
+  },
+  {
+    id: "optimize",
+    re: new RegExp(
+      POLITE + "(optimi[sz]e|make (this|it|the code) (faster|more efficient))\\b",
+      "i"
+    ),
+  },
+  {
+    id: "debug",
+    re: new RegExp(POLITE + "(debug|fix (this|the|my) (bug|error|code))\\b", "i"),
+  },
   { id: "explain", re: new RegExp(POLITE + "explain\\b", "i") },
   { id: "review", re: new RegExp(POLITE + "review\\b", "i") },
   { id: "convert", re: new RegExp(POLITE + "convert\\b", "i") },
@@ -72,6 +91,7 @@ const TOOL_PATTERNS = [
 // Checks every prose line, ignoring fenced code blocks
 const findIntendedTool = (text) => {
   const prose = text.replace(/```[\s\S]*?```/g, "\n");
+
   const lines = prose
     .split("\n")
     .map((line) => line.trim())
@@ -104,6 +124,7 @@ const extractOptimizedCode = (content) => {
   if (blocks.length === 0) return null;
 
   const headingMatch = content.match(/^\s*#*\s*optimized code\s*$/im);
+
   if (headingMatch) {
     const after = extractCodeBlocks(content.slice(headingMatch.index));
     if (after.length > 0) return after[0].code;
@@ -124,6 +145,7 @@ const getDiffPair = (list, index) => {
   if (!optimized) return null;
 
   let previousUser = null;
+
   for (let i = index - 1; i >= 0; i--) {
     if (list[i].role === "user") {
       previousUser = list[i];
@@ -138,9 +160,19 @@ const getDiffPair = (list, index) => {
   };
 };
 
+// Text of the user message just before a reply, used by "Explain more"
+const getPreviousUserText = (list, index) => {
+  for (let i = index - 1; i >= 0; i--) {
+    if (list[i].role === "user") return list[i].content;
+  }
+
+  return "";
+};
+
 const formatSize = (bytes) => {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 };
 
@@ -151,7 +183,7 @@ export default function CodingAgent() {
   const [prompt, setPrompt] = useState("");
   const [mode, setMode] = useState("generate");
   const [model, setModel] = useState("gemini-3.5-flash-lite");
-  const [autoFallback, setAutoFallback] = useState(true);
+  const [autoFallback, setAutoFallback] = useState(false);
   const [replyLanguage, setReplyLanguage] = useState("English");
   const [selectedFile, setSelectedFile] = useState(null);
   const [filePreview, setFilePreview] = useState(null);
@@ -164,6 +196,8 @@ export default function CodingAgent() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [historyOpen, setHistoryOpen] = useState(true);
   const [openDiffs, setOpenDiffs] = useState({});
+  const [welcome, setWelcome] = useState(null);
+
   const [theme, setTheme] = useState(
     () => localStorage.getItem("zenex_theme") || "light"
   );
@@ -210,7 +244,9 @@ export default function CodingAgent() {
 
     const showText = (text) => {
       if (cancelled) return;
+
       const lines = text.split("\n");
+
       setFilePreview({
         kind: "text",
         lineCount: lines.length,
@@ -223,10 +259,14 @@ export default function CodingAgent() {
         const buffer = await selectedFile.arrayBuffer();
         const workbook = XLSX.read(buffer, { type: "array" });
         const sheetName = workbook.SheetNames[0];
-        const rows = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], {
-          header: 1,
-          defval: "",
-        });
+
+        const rows = XLSX.utils.sheet_to_json(
+          workbook.Sheets[sheetName],
+          {
+            header: 1,
+            defval: "",
+          }
+        );
 
         if (!cancelled) {
           setFilePreview({
@@ -237,19 +277,23 @@ export default function CodingAgent() {
             rows: rows.slice(0, PREVIEW_ROWS),
           });
         }
+
         return;
       }
 
       if (extension === "pdf") {
         const buffer = await selectedFile.arrayBuffer();
+
         const pdf = await pdfjsLib.getDocument({
           data: new Uint8Array(buffer),
         }).promise;
 
         let text = "";
+
         for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
           const page = await pdf.getPage(pageNumber);
           const content = await page.getTextContent();
+
           text += `--- Page ${pageNumber} ---\n`;
           text += content.items.map((item) => item.str).join(" ") + "\n";
         }
@@ -260,7 +304,11 @@ export default function CodingAgent() {
 
       if (extension === "docx") {
         const buffer = await selectedFile.arrayBuffer();
-        const result = await mammoth.extractRawText({ arrayBuffer: buffer });
+
+        const result = await mammoth.extractRawText({
+          arrayBuffer: buffer,
+        });
+
         showText(result.value.trim() || "No text found in this document.");
         return;
       }
@@ -277,7 +325,13 @@ export default function CodingAgent() {
 
     load().catch((err) => {
       console.error("File preview failed:", err);
-      if (!cancelled) setFilePreview({ kind: "error", message: err.message });
+
+      if (!cancelled) {
+        setFilePreview({
+          kind: "error",
+          message: err.message,
+        });
+      }
     });
 
     return () => {
@@ -292,6 +346,7 @@ export default function CodingAgent() {
     localStorage.removeItem("token");
     localStorage.removeItem("access_token");
     localStorage.removeItem("user");
+
     navigate("/login");
   };
 
@@ -307,7 +362,9 @@ export default function CodingAgent() {
       throw new Error("Please login again.");
     }
 
-    const headers = { Authorization: `Bearer ${token}` };
+    const headers = {
+      Authorization: `Bearer ${token}`,
+    };
 
     if (options.json !== undefined) {
       headers["Content-Type"] = "application/json";
@@ -330,12 +387,17 @@ export default function CodingAgent() {
 
     if (!response.ok) {
       let message = `Request failed: ${response.status}`;
+
       try {
         const data = await response.json();
-        if (typeof data.detail === "string") message = data.detail;
+
+        if (typeof data.detail === "string") {
+          message = data.detail;
+        }
       } catch {
         // Response was not JSON
       }
+
       throw new Error(message);
     }
 
@@ -345,7 +407,9 @@ export default function CodingAgent() {
   const updateAssistantMessage = (id, content, extra = {}) => {
     setMessages((previous) =>
       previous.map((message) =>
-        message.id === id ? { ...message, content, ...extra } : message
+        message.id === id
+          ? { ...message, content, ...extra }
+          : message
       )
     );
   };
@@ -357,17 +421,33 @@ export default function CodingAgent() {
   const loadConversations = async () => {
     const response = await apiFetch("/chat/conversations");
     const data = await response.json();
+
     setConversations(data.conversations || []);
   };
 
   useEffect(() => {
     loadConversations().catch((err) => setError(err.message));
+
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Welcome message from the backend (no model call)
+  useEffect(() => {
+    apiFetch("/welcome")
+      .then((response) => response.json())
+      .then((data) => setWelcome(data))
+      .catch(() => setWelcome(null));
+
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const fetchMessages = async (id) => {
-    const response = await apiFetch(`/chat/conversations/${id}/messages`);
+    const response = await apiFetch(
+      `/chat/conversations/${id}/messages`
+    );
+
     const data = await response.json();
+
     return (data.messages || []).map((m) => ({
       id: m.id,
       role: m.role,
@@ -380,15 +460,23 @@ export default function CodingAgent() {
   const createConversation = async () => {
     const response = await apiFetch("/chat/conversations", {
       method: "POST",
-      json: { title: "New Chat", mode, reply_language: replyLanguage },
+      json: {
+        title: "New Chat",
+        mode,
+        reply_language: replyLanguage,
+      },
     });
+
     const data = await response.json();
 
     if (!data.conversation_id) {
-      throw new Error("Conversation ID was not returned from the backend.");
+      throw new Error(
+        "Conversation ID was not returned from the backend."
+      );
     }
 
     setConversationId(data.conversation_id);
+
     return data.conversation_id;
   };
 
@@ -396,8 +484,14 @@ export default function CodingAgent() {
   const saveUserMessage = (convId, content) =>
     apiFetch(`/chat/conversations/${convId}/messages`, {
       method: "POST",
-      json: { role: "user", content, model_name: null },
-    }).catch((err) => console.error("Could not save message:", err));
+      json: {
+        role: "user",
+        content,
+        model_name: null,
+      },
+    }).catch((err) =>
+      console.error("Could not save message:", err)
+    );
 
   // --------------------------------------------------
   // LANGUAGE AND FRAMEWORK
@@ -410,6 +504,7 @@ export default function CodingAgent() {
     if (!language) return text;
 
     const using = framework ? ` using ${framework}` : "";
+
     const instruction =
       mode === "convert"
         ? `Convert the code to ${language}${using}.`
@@ -431,8 +526,11 @@ export default function CodingAgent() {
     // The notice is shown in the chat and the text stays in the box.
     if (question) {
       const intended = findIntendedTool(question);
+
       if (intended && intended !== mode) {
-        const label = MODES.find((m) => m.id === intended)?.label || intended;
+        const label =
+          MODES.find((m) => m.id === intended)?.label || intended;
+
         setMessages((previous) => [
           ...previous,
           {
@@ -441,6 +539,7 @@ export default function CodingAgent() {
             content: `I don't work here. Please use the **${label}** option for this request. Your message is still in the box, so you can switch tabs and send it there.`,
           },
         ]);
+
         return;
       }
     }
@@ -450,6 +549,7 @@ export default function CodingAgent() {
 
     const fileToUpload = selectedFile;
     const userText = question || `Analyze ${fileToUpload.name}`;
+
     const userId = Date.now();
     const assistantId = userId + 1;
 
@@ -461,8 +561,14 @@ export default function CodingAgent() {
         content: userText,
         fileName: fileToUpload?.name || null,
       },
-      { id: assistantId, role: "assistant", content: "", loading: true },
+      {
+        id: assistantId,
+        role: "assistant",
+        content: "",
+        loading: true,
+      },
     ]);
+
     setPrompt("");
 
     abortControllerRef.current = new AbortController();
@@ -470,6 +576,7 @@ export default function CodingAgent() {
     try {
       // Create the chat in MySQL on the first message
       let activeId = conversationId;
+
       if (!activeId) {
         activeId = await createConversation();
       }
@@ -477,10 +584,12 @@ export default function CodingAgent() {
       await saveUserMessage(activeId, userText);
 
       const formData = new FormData();
+
       formData.append(
         "prompt",
         buildModelPrompt(question || "Analyze uploaded file.")
       );
+
       formData.append("mode", mode);
       formData.append("model", model);
       formData.append("auto_fallback", String(autoFallback));
@@ -498,8 +607,11 @@ export default function CodingAgent() {
       });
 
       // Backend sends the model that actually answered.
-      const activeModel = response.headers.get("X-Active-Model") || model;
-      const fallbackUsed = response.headers.get("X-Fallback-Used") === "true";
+      const activeModel =
+        response.headers.get("X-Active-Model") || model;
+
+      const fallbackUsed =
+        response.headers.get("X-Fallback-Used") === "true";
 
       setSelectedFile(null);
 
@@ -509,19 +621,25 @@ export default function CodingAgent() {
 
       const reader = response.body.getReader();
       const decoder = new TextDecoder("utf-8");
+
       let output = "";
 
       while (true) {
         const { done, value } = await reader.read();
+
         if (done) break;
+
         output += decoder.decode(value, { stream: true });
+
         updateAssistantMessage(assistantId, output);
       }
 
       output += decoder.decode();
 
       if (!output.trim()) {
-        throw new Error("Empty response. Check Gemini backend logs.");
+        throw new Error(
+          "Empty response. Check Gemini backend logs."
+        );
       }
 
       // The backend saves this reply to MySQL, so no save happens here.
@@ -530,28 +648,46 @@ export default function CodingAgent() {
         answeredBy: activeModel,
         fallbackUsed,
       });
+
     } catch (err) {
       if (err.name === "AbortError") {
         updateAssistantMessage(assistantId, "", {
           loading: false,
           stopped: true,
         });
+
         return;
       }
 
       console.error("Coding Agent Error:", err);
+
       setError(err.message || "Unable to connect to backend.");
+
       updateAssistantMessage(
         assistantId,
         `⚠️ ${err.message || "Response failed."}`,
         { loading: false }
       );
+
     } finally {
       setLoading(false);
       abortControllerRef.current = null;
+
       textareaRef.current?.focus();
+
       loadConversations().catch(() => {});
     }
+  };
+
+  // Sends a follow-up for the full Explain answer (one model call)
+  const explainMore = (index) => {
+    const original = getPreviousUserText(messages, index);
+
+    if (!original || loading) return;
+
+    setPrompt(`Explain more in detail: ${original}`);
+
+    textareaRef.current?.focus();
   };
 
   // --------------------------------------------------
@@ -591,7 +727,9 @@ export default function CodingAgent() {
   const selectTool = (id) => {
     if (loading) return;
 
-    const latest = conversations.find((c) => (c.mode || "generate") === id);
+    const latest = conversations.find(
+      (c) => (c.mode || "generate") === id
+    );
 
     if (latest) {
       openConversation(latest);
@@ -603,25 +741,32 @@ export default function CodingAgent() {
 
   const deleteConversation = async (id, event) => {
     event.stopPropagation();
+
     if (loading) return;
 
     if (!window.confirm("Delete this chat?")) return;
 
     try {
-      await apiFetch(`/chat/conversations/${id}`, { method: "DELETE" });
+      await apiFetch(`/chat/conversations/${id}`, {
+        method: "DELETE",
+      });
 
       if (conversationId === id) {
         newChat();
       }
 
       await loadConversations();
+
     } catch (err) {
       setError(err.message || "Could not delete chat.");
     }
   };
 
   const toggleDiff = (id) => {
-    setOpenDiffs((previous) => ({ ...previous, [id]: !previous[id] }));
+    setOpenDiffs((previous) => ({
+      ...previous,
+      [id]: !previous[id],
+    }));
   };
 
   const visibleConversations = conversations.filter(
@@ -647,8 +792,6 @@ export default function CodingAgent() {
   //   Ctrl+Enter  send message
   //   Ctrl+K      new chat
   //   Alt+1..7    switch to a tool (Chrome reserves Ctrl+1..8 for tabs)
-  // This listener is re-attached on every render, so it always sees
-  // the latest prompt, loading state, and functions.
   useEffect(() => {
     const handleShortcut = (event) => {
       if (event.ctrlKey && event.key === "Enter") {
@@ -657,7 +800,10 @@ export default function CodingAgent() {
         return;
       }
 
-      if (event.ctrlKey && event.key.toLowerCase() === "k") {
+      if (
+        event.ctrlKey &&
+        event.key.toLowerCase() === "k"
+      ) {
         event.preventDefault();
         newChat();
         textareaRef.current?.focus();
@@ -666,16 +812,21 @@ export default function CodingAgent() {
 
       if (event.altKey && /^[1-7]$/.test(event.key)) {
         event.preventDefault();
+
         const tool = MODES[Number(event.key) - 1];
+
         if (tool) selectTool(tool.id);
       }
     };
 
     window.addEventListener("keydown", handleShortcut);
-    return () => window.removeEventListener("keydown", handleShortcut);
+
+    return () =>
+      window.removeEventListener("keydown", handleShortcut);
   });
 
-  const showLanguagePicker = mode === "generate" || mode === "convert";
+  const showLanguagePicker =
+    mode === "generate" || mode === "convert";
 
   // --------------------------------------------------
   // UI
@@ -683,9 +834,14 @@ export default function CodingAgent() {
 
   return (
     <div className="chatgpt-app">
+
       {/* SIDEBAR */}
 
-      <aside className={`chat-sidebar ${sidebarOpen ? "" : "collapsed"}`}>
+      <aside
+        className={`chat-sidebar ${
+          sidebarOpen ? "" : "collapsed"
+        }`}
+      >
         <div className="sidebar-top">
           <div className="sidebar-brand">
             <div className="sidebar-logo">✦</div>
@@ -701,20 +857,28 @@ export default function CodingAgent() {
           </button>
         </div>
 
-        <button className="sidebar-new-chat" onClick={newChat} title="New chat (Ctrl+K)">
+        <button
+          className="sidebar-new-chat"
+          onClick={newChat}
+          title="New chat (Ctrl+K)"
+        >
           <span>＋</span>
           {sidebarOpen && <span>New chat</span>}
         </button>
 
         {sidebarOpen && (
           <div className="sidebar-middle">
-            <div className="sidebar-section-title">CODING TOOLS</div>
+            <div className="sidebar-section-title">
+              CODING TOOLS
+            </div>
 
             <div className="sidebar-tools">
               {MODES.map((item, index) => (
                 <button
                   key={item.id}
-                  className={`sidebar-tool ${mode === item.id ? "selected" : ""}`}
+                  className={`sidebar-tool ${
+                    mode === item.id ? "selected" : ""
+                  }`}
                   onClick={() => selectTool(item.id)}
                   title={`${item.label} (Alt+${index + 1})`}
                 >
@@ -730,22 +894,30 @@ export default function CodingAgent() {
               aria-expanded={historyOpen}
             >
               <span>CHAT HISTORY</span>
-              <span className="toggle-caret">{historyOpen ? "▾" : "▸"}</span>
+
+              <span className="toggle-caret">
+                {historyOpen ? "▾" : "▸"}
+              </span>
             </button>
 
             {historyOpen && (
               <div className="chat-history">
                 <div className="history-list">
+
                   {visibleConversations.length === 0 && (
                     <div className="history-empty">
-                      {`No ${MODES.find((m) => m.id === mode)?.label} chats yet`}
+                      {`No ${
+                        MODES.find((m) => m.id === mode)?.label
+                      } chats yet`}
                     </div>
                   )}
 
                   {visibleConversations.map((chat) => (
                     <div
                       key={chat.id}
-                      className={`history-row ${chat.id === conversationId ? "active" : ""}`}
+                      className={`history-row ${
+                        chat.id === conversationId ? "active" : ""
+                      }`}
                     >
                       <button
                         className="history-item"
@@ -758,38 +930,74 @@ export default function CodingAgent() {
                       <button
                         className="history-delete"
                         title="Delete chat"
-                        onClick={(event) => deleteConversation(chat.id, event)}
+                        onClick={(event) =>
+                          deleteConversation(chat.id, event)
+                        }
                       >
                         ×
                       </button>
                     </div>
                   ))}
+
                 </div>
               </div>
             )}
           </div>
         )}
 
+        {/* MY ACCOUNT AND LOGOUT */}
+        {/* Separate Settings button removed */}
+
         <div className="sidebar-bottom">
-          <button className="sidebar-profile" onClick={logout} title="Logout">
-            <div className="profile-avatar">S</div>
+
+          <button
+            className="sidebar-profile"
+            onClick={() => navigate("/settings/profile")}
+            title="My account"
+          >
+            <div className="profile-avatar">
+              {(
+                JSON.parse(
+                  localStorage.getItem("user") || "null"
+                )?.username || "S"
+              )
+                .charAt(0)
+                .toUpperCase()}
+            </div>
+
             {sidebarOpen && (
               <div className="profile-info">
                 <strong>My Account</strong>
-                <small>Logout</small>
+                <small>View profile</small>
               </div>
             )}
           </button>
+
+          {sidebarOpen && (
+            <button
+              className="sidebar-logout"
+              onClick={logout}
+              title="Logout"
+            >
+              Logout
+            </button>
+          )}
+
         </div>
       </aside>
 
       {/* MAIN */}
 
       <main className="chat-main">
+
         <header className="chat-header">
           <div className="chat-header-left">
+
             {!sidebarOpen && (
-              <button className="header-menu" onClick={() => setSidebarOpen(true)}>
+              <button
+                className="header-menu"
+                onClick={() => setSidebarOpen(true)}
+              >
                 ☰
               </button>
             )}
@@ -799,9 +1007,11 @@ export default function CodingAgent() {
             <span className="header-mode">
               {MODES.find((item) => item.id === mode)?.label}
             </span>
+
           </div>
 
           <div className="chat-header-right">
+
             <button
               className="header-tour"
               title="Show the tour"
@@ -812,8 +1022,14 @@ export default function CodingAgent() {
 
             <button
               className="header-theme"
-              title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
-              onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+              title={
+                theme === "dark"
+                  ? "Switch to light mode"
+                  : "Switch to dark mode"
+              }
+              onClick={() =>
+                setTheme(theme === "dark" ? "light" : "dark")
+              }
             >
               {theme === "dark" ? "☀" : "☾"}
             </button>
@@ -825,27 +1041,49 @@ export default function CodingAgent() {
               {model}
               <span>⌄</span>
             </button>
+
           </div>
         </header>
 
         <section className="chat-scroll">
+
           {messages.length === 0 ? (
+
             <div className="chat-welcome">
-              <h1>Welcome to ZENEX</h1>
-              <p>Generate, debug, explain, review and optimize code.</p>
+              <h1>
+                {welcome?.greeting || "Welcome to ZENEX"}
+              </h1>
+
+              <p>
+                {welcome?.detail ||
+                  "Generate, debug, explain, review and optimize code."}
+              </p>
+
+              {welcome?.tip && (
+                <p className="welcome-tip">
+                  Tip: {welcome.tip}
+                </p>
+              )}
 
               <div className="welcome-tools">
                 {MODES.slice(0, 4).map((item) => (
-                  <button key={item.id} onClick={() => selectTool(item.id)}>
+                  <button
+                    key={item.id}
+                    onClick={() => selectTool(item.id)}
+                  >
                     <span>{item.icon}</span>
                     {item.label}
                   </button>
                 ))}
               </div>
             </div>
+
           ) : (
+
             <div className="chat-conversation">
+
               {messages.map((message, index) => {
+
                 const pair =
                   mode === "optimize" || mode === "convert"
                     ? getDiffPair(messages, index)
@@ -855,43 +1093,80 @@ export default function CodingAgent() {
                   <div
                     key={message.id}
                     className={`chat-message ${
-                      message.role === "user" ? "user-message" : "assistant-message"
+                      message.role === "user"
+                        ? "user-message"
+                        : "assistant-message"
                     }`}
                   >
+
                     {message.role === "user" ? (
+
                       <div className="user-bubble">
+
                         {message.fileName && (
-                          <div className="user-file">📎 {message.fileName}</div>
+                          <div className="user-file">
+                            📎 {message.fileName}
+                          </div>
                         )}
+
                         {message.content}
+
                       </div>
+
                     ) : (
+
                       <div className="assistant-content">
+
                         {message.content ? (
-                          <FormattedMessage content={message.content} />
+
+                          <FormattedMessage
+                            content={message.content}
+                          />
+
                         ) : message.loading ? (
+
                           <div className="chat-thinking">
                             <span></span>
                             <span></span>
                             <span></span>
                           </div>
+
                         ) : null}
 
                         {message.answeredBy && (
                           <small className="answered-by">
                             Answered by {message.answeredBy}
-                            {message.fallbackUsed ? " (fallback)" : ""}
+                            {message.fallbackUsed
+                              ? " (fallback)"
+                              : ""}
                           </small>
+                        )}
+
+                        {message.content.includes(
+                          "Click 'Explain more'"
+                        ) && (
+                          <button
+                            type="button"
+                            className="diff-toggle"
+                            onClick={() => explainMore(index)}
+                          >
+                            Explain more
+                          </button>
                         )}
 
                         {pair && (
                           <div>
+
                             <button
                               type="button"
-                              onClick={() => toggleDiff(message.id)}
+                              onClick={() =>
+                                toggleDiff(message.id)
+                              }
                               className="diff-toggle"
                             >
-                              {openDiffs[message.id] ? "Hide diff" : "Show diff"}
+                              {openDiffs[message.id]
+                                ? "Hide diff"
+                                : "Show diff"}
                             </button>
 
                             {openDiffs[message.id] && (
@@ -901,116 +1176,173 @@ export default function CodingAgent() {
                               />
                             )}
 
-                            {openDiffs[message.id] && pair.fromFile && !pair.original && (
-                              <small className="diff-note">
-                                This request used an uploaded file, so the original code can't be compared.
-                              </small>
-                            )}
+                            {openDiffs[message.id] &&
+                              pair.fromFile &&
+                              !pair.original && (
+                                <small className="diff-note">
+                                  This request used an uploaded file,
+                                  so the original code can't be compared.
+                                </small>
+                              )}
+
                           </div>
                         )}
 
                         {message.stopped && (
-                          <small className="stopped-label">Generation stopped.</small>
+                          <small className="stopped-label">
+                            Generation stopped.
+                          </small>
                         )}
+
                       </div>
                     )}
+
                   </div>
                 );
               })}
 
               <div ref={messagesEndRef} />
+
             </div>
           )}
+
         </section>
 
         {error && (
           <div className="chat-error">
             {error}
-            <button onClick={() => setError("")}>×</button>
+
+            <button onClick={() => setError("")}>
+              ×
+            </button>
           </div>
         )}
 
         <footer className="chat-composer-wrapper">
+
           {selectedFile && (
             <div className="file-preview">
+
               <div className="file-preview-head">
+
                 <span>
                   📎 {selectedFile.name} · {formatSize(selectedFile.size)}
-                  {filePreview?.kind === "text" && filePreview.lineCount
+
+                  {filePreview?.kind === "text" &&
+                    filePreview.lineCount
                     ? ` · ${filePreview.lineCount} lines`
                     : ""}
                 </span>
 
                 <div className="file-preview-actions">
-                  <button onClick={() => setPreviewOpen(!previewOpen)}>
-                    {previewOpen ? "Hide preview" : "Show preview"}
+
+                  <button
+                    onClick={() =>
+                      setPreviewOpen(!previewOpen)
+                    }
+                  >
+                    {previewOpen
+                      ? "Hide preview"
+                      : "Show preview"}
                   </button>
-                  <button onClick={() => setSelectedFile(null)} title="Remove file">
+
+                  <button
+                    onClick={() => setSelectedFile(null)}
+                    title="Remove file"
+                  >
                     ×
                   </button>
+
                 </div>
               </div>
 
-              {previewOpen && filePreview?.kind === "loading" && (
-                <div className="file-preview-note">Reading file...</div>
-              )}
-
-              {previewOpen && filePreview?.kind === "error" && (
-                <div className="file-preview-note">
-                  Preview failed: {filePreview.message}
-                </div>
-              )}
-
-              {previewOpen && filePreview?.kind === "text" && (
-                <pre className="file-preview-code">
-                  {filePreview.text}
-                  {filePreview.lineCount > PREVIEW_LINES ? "\n…" : ""}
-                </pre>
-              )}
-
-              {previewOpen && filePreview?.kind === "table" && (
-                <div className="file-preview-table-wrap">
+              {previewOpen &&
+                filePreview?.kind === "loading" && (
                   <div className="file-preview-note">
-                    Sheet "{filePreview.sheetName}" · {filePreview.rowCount} rows
-                    {filePreview.sheetCount > 1 ? ` · ${filePreview.sheetCount} sheets` : ""}
+                    Reading file...
                   </div>
-                  <table className="file-preview-table">
-                    <tbody>
-                      {filePreview.rows.map((row, r) => (
-                        <tr key={r}>
-                          {row.map((cell, c) => (
-                            <td key={c}>{String(cell)}</td>
-                          ))}
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
+                )}
 
-              {previewOpen && filePreview?.kind === "none" && (
-                <div className="file-preview-note">
-                  No text preview for this file type. It will be read when you send.
-                </div>
-              )}
+              {previewOpen &&
+                filePreview?.kind === "error" && (
+                  <div className="file-preview-note">
+                    Preview failed: {filePreview.message}
+                  </div>
+                )}
+
+              {previewOpen &&
+                filePreview?.kind === "text" && (
+                  <pre className="file-preview-code">
+                    {filePreview.text}
+
+                    {filePreview.lineCount > PREVIEW_LINES
+                      ? "\n…"
+                      : ""}
+                  </pre>
+                )}
+
+              {previewOpen &&
+                filePreview?.kind === "table" && (
+                  <div className="file-preview-table-wrap">
+
+                    <div className="file-preview-note">
+                      Sheet "{filePreview.sheetName}" ·{" "}
+                      {filePreview.rowCount} rows
+
+                      {filePreview.sheetCount > 1
+                        ? ` · ${filePreview.sheetCount} sheets`
+                        : ""}
+                    </div>
+
+                    <table className="file-preview-table">
+                      <tbody>
+                        {filePreview.rows.map((row, r) => (
+                          <tr key={r}>
+                            {row.map((cell, c) => (
+                              <td key={c}>
+                                {String(cell)}
+                              </td>
+                            ))}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+
+                  </div>
+                )}
+
+              {previewOpen &&
+                filePreview?.kind === "none" && (
+                  <div className="file-preview-note">
+                    No text preview for this file type.
+                    It will be read when you send.
+                  </div>
+                )}
+
             </div>
           )}
 
           {settingsOpen && (
             <div className="model-popup">
+
               <strong>Choose Gemini Model</strong>
 
               {MODELS.map((item) => (
                 <button
                   key={item}
-                  className={model === item ? "active" : ""}
+                  className={
+                    model === item ? "active" : ""
+                  }
                   onClick={() => {
                     setModel(item);
                     setSettingsOpen(false);
                   }}
                 >
                   {item}
-                  {model === item && <span>✓</span>}
+
+                  {model === item && (
+                    <span>✓</span>
+                  )}
                 </button>
               ))}
 
@@ -1018,18 +1350,25 @@ export default function CodingAgent() {
                 <input
                   type="checkbox"
                   checked={autoFallback}
-                  onChange={(event) => setAutoFallback(event.target.checked)}
+                  onChange={(event) =>
+                    setAutoFallback(event.target.checked)
+                  }
                 />
+
                 Auto fallback
               </label>
+
             </div>
           )}
 
           <div className="chat-composer">
+
             <textarea
               ref={textareaRef}
               value={prompt}
-              onChange={(event) => setPrompt(event.target.value)}
+              onChange={(event) =>
+                setPrompt(event.target.value)
+              }
               onKeyDown={handleKeyDown}
               placeholder="Start coding with ZENEX..."
               rows={1}
@@ -1037,20 +1376,26 @@ export default function CodingAgent() {
             />
 
             <div className="composer-bottom">
+
               <div className="composer-actions">
+
                 <input
                   ref={fileInputRef}
                   type="file"
                   hidden
                   accept=".txt,.py,.java,.js,.jsx,.ts,.tsx,.html,.css,.json,.sql,.md,.csv,.pdf,.docx,.xlsx"
                   onChange={(event) =>
-                    setSelectedFile(event.target.files?.[0] || null)
+                    setSelectedFile(
+                      event.target.files?.[0] || null
+                    )
                   }
                 />
 
                 <button
                   title="Attach file"
-                  onClick={() => fileInputRef.current?.click()}
+                  onClick={() =>
+                    fileInputRef.current?.click()
+                  }
                   disabled={loading}
                 >
                   ＋
@@ -1058,15 +1403,20 @@ export default function CodingAgent() {
 
                 <button
                   title="Model settings"
-                  onClick={() => setSettingsOpen(!settingsOpen)}
+                  onClick={() =>
+                    setSettingsOpen(!settingsOpen)
+                  }
                 >
                   ⚙
                 </button>
 
-                <span className="composer-mode">{mode.toUpperCase()}</span>
+                <span className="composer-mode">
+                  {mode.toUpperCase()}
+                </span>
 
                 {showLanguagePicker && (
                   <>
+
                     <select
                       className="composer-select"
                       value={language}
@@ -1074,14 +1424,23 @@ export default function CodingAgent() {
                         setLanguage(event.target.value);
                         setFramework("");
                       }}
-                      title={mode === "convert" ? "Convert to" : "Language"}
+                      title={
+                        mode === "convert"
+                          ? "Convert to"
+                          : "Language"
+                      }
                     >
                       <option value="" disabled>
-                        {mode === "convert" ? "Convert to" : "Language"}
+                        {mode === "convert"
+                          ? "Convert to"
+                          : "Language"}
                       </option>
+
                       {LANGUAGE_OPTIONS.map((item) => (
                         <option key={item} value={item}>
-                          {mode === "convert" ? `To ${item}` : item}
+                          {mode === "convert"
+                            ? `To ${item}`
+                            : item}
                         </option>
                       ))}
                     </select>
@@ -1090,12 +1449,15 @@ export default function CodingAgent() {
                       <select
                         className="composer-select"
                         value={framework}
-                        onChange={(event) => setFramework(event.target.value)}
+                        onChange={(event) =>
+                          setFramework(event.target.value)
+                        }
                         title="Framework"
                       >
                         <option value="" disabled>
                           Framework
                         </option>
+
                         {FRAMEWORKS[language].map((item) => (
                           <option key={item} value={item}>
                             {item}
@@ -1103,13 +1465,16 @@ export default function CodingAgent() {
                         ))}
                       </select>
                     )}
+
                   </>
                 )}
 
                 <select
                   className="composer-select"
                   value={replyLanguage}
-                  onChange={(event) => setReplyLanguage(event.target.value)}
+                  onChange={(event) =>
+                    setReplyLanguage(event.target.value)
+                  }
                   title="Reply language"
                   disabled={loading}
                 >
@@ -1119,10 +1484,13 @@ export default function CodingAgent() {
                     </option>
                   ))}
                 </select>
+
               </div>
 
               <button
-                className={`composer-send ${loading ? "stop-generation" : ""}`}
+                className={`composer-send ${
+                  loading ? "stop-generation" : ""
+                }`}
                 onClick={() => {
                   if (loading) {
                     abortControllerRef.current?.abort();
@@ -1130,20 +1498,31 @@ export default function CodingAgent() {
                     sendMessage();
                   }
                 }}
-                title={loading ? "Stop" : "Send (Enter or Ctrl+Enter)"}
+                title={
+                  loading
+                    ? "Stop"
+                    : "Send (Enter or Ctrl+Enter)"
+                }
               >
                 {loading ? "■" : "↑"}
               </button>
+
             </div>
           </div>
 
           <div className="composer-footer">
             AI-generated code may contain errors. Review before using.
           </div>
+
         </footer>
       </main>
 
-      {tourOpen && <OnboardingTour onClose={() => setTourOpen(false)} />}
+      {tourOpen && (
+        <OnboardingTour
+          onClose={() => setTourOpen(false)}
+        />
+      )}
+
     </div>
   );
 }

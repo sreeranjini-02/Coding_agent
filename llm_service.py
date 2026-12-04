@@ -10,6 +10,7 @@ load_dotenv()
 
 logger = logging.getLogger(__name__)
 
+
 # --------------------------------------------------
 # GEMINI CONFIGURATION
 # --------------------------------------------------
@@ -26,38 +27,35 @@ DEFAULT_MODEL = os.getenv(
     "gemini-3.5-flash-lite"
 )
 
-MAX_OUTPUT_TOKENS = 2048
 TEMPERATURE = 0.2
+
+# Output token limit per tool: short tools get less, long-code tools get more
+OUTPUT_LIMITS = {
+    "explain": 1024,
+    "debug": 2048,
+    "review": 2048,
+    "generate": 2048,
+    "convert": 4096,
+    "tests": 4096,
+    "optimize": 4096,
+}
+
+DEFAULT_OUTPUT_LIMIT = 2048
 
 # How many times to retry the same model when it is overloaded
 OVERLOAD_ATTEMPTS = 3
 
 
 # --------------------------------------------------
-# AVAILABLE MODELS
+# AVAILABLE MODELS (must match ALLOWED_MODELS in main.py)
 # --------------------------------------------------
 
 AVAILABLE_MODELS = [
-    {
-        "name": "Gemini 3.8 Flash",
-        "id": "gemini-3.8-flash"
-    },
-    {
-        "name": "Gemini 3.7 Flash",
-        "id": "gemini-3.7-flash"
-    },
-    {
-        "name": "Gemini 3.6 Flash",
-        "id": "gemini-3.6-flash"
-    },
-    {
-        "name": "Gemini 3.5 Flash",
-        "id": "gemini-3.5-flash"
-    },
-    {
-        "name": "Gemini 3.5 Flash Lite",
-        "id": "gemini-3.5-flash-lite"
-    }
+    {"name": "Gemini 3.8 Flash", "id": "gemini-3.8-flash"},
+    {"name": "Gemini 3.7 Flash", "id": "gemini-3.7-flash"},
+    {"name": "Gemini 3.6 Flash", "id": "gemini-3.6-flash"},
+    {"name": "Gemini 3.5 Flash", "id": "gemini-3.5-flash"},
+    {"name": "Gemini 3.5 Flash Lite", "id": "gemini-3.5-flash-lite"},
 ]
 
 
@@ -71,41 +69,35 @@ def get_models():
 
 def _is_overloaded(error):
     """True when Gemini reports the model is busy (503 / UNAVAILABLE)."""
-
     message = str(error)
-
     return "503" in message or "UNAVAILABLE" in message
 
 
 # --------------------------------------------------
-# FAST GEMINI RESPONSE (NON-STREAMING)
+# NON-STREAMING RESPONSE (used by run_coding_agent)
 # --------------------------------------------------
 
 def generate_response(
     prompt,
     selected_model=None,
     auto_fallback=False,
-    context=""
+    context="",
+    mode="generate"
 ):
 
     start_time = time.perf_counter()
 
     selected_model = selected_model or DEFAULT_MODEL
+    max_tokens = OUTPUT_LIMITS.get(mode, DEFAULT_OUTPUT_LIMIT)
 
-    final_prompt = (
-        f"{context}\n\n{prompt}"
-        if context
-        else prompt
-    )
+    final_prompt = f"{context}\n\n{prompt}" if context else prompt
 
     models_to_try = [selected_model]
 
     if auto_fallback:
         for item in AVAILABLE_MODELS:
-            model_id = item["id"]
-
-            if model_id not in models_to_try:
-                models_to_try.append(model_id)
+            if item["id"] not in models_to_try:
+                models_to_try.append(item["id"])
 
     errors = []
 
@@ -117,16 +109,13 @@ def generate_response(
                 contents=final_prompt,
                 config=types.GenerateContentConfig(
                     temperature=TEMPERATURE,
-                    max_output_tokens=MAX_OUTPUT_TOKENS
+                    max_output_tokens=max_tokens
                 )
             )
 
             answer = response.text or "No response generated."
 
-            elapsed = round(
-                time.perf_counter() - start_time,
-                2
-            )
+            elapsed = round(time.perf_counter() - start_time, 2)
 
             logger.info(
                 "Gemini response completed | Model=%s | Time=%ss",
@@ -157,10 +146,7 @@ def generate_response(
             if not auto_fallback:
                 break
 
-    elapsed = round(
-        time.perf_counter() - start_time,
-        2
-    )
+    elapsed = round(time.perf_counter() - start_time, 2)
 
     return {
         "response": (
@@ -175,59 +161,20 @@ def generate_response(
 
 
 # --------------------------------------------------
-# STREAMING GEMINI RESPONSE (NO FALLBACK)
-# --------------------------------------------------
-
-def generate_response_stream(
-    prompt,
-    selected_model=None,
-    context=""
-):
-
-    selected_model = selected_model or DEFAULT_MODEL
-
-    final_prompt = (
-        f"{context}\n\n{prompt}"
-        if context
-        else prompt
-    )
-
-    try:
-
-        stream = client.models.generate_content_stream(
-            model=selected_model,
-            contents=final_prompt,
-            config=types.GenerateContentConfig(
-                temperature=TEMPERATURE,
-                max_output_tokens=MAX_OUTPUT_TOKENS
-            )
-        )
-
-        for chunk in stream:
-
-            if chunk.text:
-                yield chunk.text
-
-    except Exception as error:
-
-        logger.error(
-            "Gemini streaming error: %s",
-            error
-        )
-
-        yield "\n\nError: Unable to generate response."
-
-
-# --------------------------------------------------
 # START A STREAM WITH RETRY ON OVERLOAD
 # --------------------------------------------------
 
-def _start_stream_with_retry(model, prompt, attempts=OVERLOAD_ATTEMPTS):
+def _start_stream_with_retry(
+    model,
+    prompt,
+    max_tokens,
+    attempts=OVERLOAD_ATTEMPTS
+):
     """
     Opens a stream and reads its first text chunk.
     Retries the same model when it is overloaded (503 / UNAVAILABLE),
-    waiting 1 second, then 2 seconds, between attempts.
-    Other errors are raised immediately so the caller can try another model.
+    waiting 1 second, then 2 seconds. Other errors are raised at once
+    so the caller can try another model.
 
     Returns (iterator, first_text).
     """
@@ -243,7 +190,7 @@ def _start_stream_with_retry(model, prompt, attempts=OVERLOAD_ATTEMPTS):
                 contents=prompt,
                 config=types.GenerateContentConfig(
                     temperature=TEMPERATURE,
-                    max_output_tokens=MAX_OUTPUT_TOKENS
+                    max_output_tokens=max_tokens
                 )
             )
 
@@ -282,16 +229,21 @@ def _start_stream_with_retry(model, prompt, attempts=OVERLOAD_ATTEMPTS):
 def open_stream_with_fallback(
     prompt,
     selected_model=None,
-    auto_fallback=False
+    auto_fallback=False,
+    mode="generate"
 ):
     """
     Tries models in order until one returns text.
     Overloaded models are retried first. Nothing is sent to the
     browser until a model has produced its first chunk, so the
     reply can report the model that actually answered.
+
+    With auto_fallback off, only the selected model is tried,
+    so one message makes at most one set of model calls.
     """
 
     selected_model = selected_model or DEFAULT_MODEL
+    max_tokens = OUTPUT_LIMITS.get(mode, DEFAULT_OUTPUT_LIMIT)
 
     models_to_try = [selected_model]
 
@@ -306,7 +258,11 @@ def open_stream_with_fallback(
 
         try:
 
-            iterator, first_text = _start_stream_with_retry(model, prompt)
+            iterator, first_text = _start_stream_with_retry(
+                model,
+                prompt,
+                max_tokens
+            )
 
             def rest_of_stream(first=first_text, remaining=iterator):
 
@@ -317,9 +273,10 @@ def open_stream_with_fallback(
                         yield chunk.text
 
             logger.info(
-                "Streaming started | Model=%s | Fallback=%s",
+                "Streaming started | Model=%s | Fallback=%s | MaxTokens=%s",
                 model,
-                index > 0
+                index > 0,
+                max_tokens
             )
 
             return {

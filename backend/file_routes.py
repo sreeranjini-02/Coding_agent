@@ -1,7 +1,6 @@
 import os
 import uuid
 from pathlib import Path
-from io import BytesIO
 
 from fastapi import (
     APIRouter,
@@ -11,13 +10,14 @@ from fastapi import (
     HTTPException
 )
 
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from backend.database import SessionLocal
 from backend.auth_routes import get_current_user
+from backend.vector_store import delete_file as delete_vectors
 
 
 router = APIRouter(
@@ -44,8 +44,6 @@ def get_db():
 # UPLOAD DIRECTORY
 # =====================================================
 
-# Project root/uploads/users/
-
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 UPLOAD_DIR = BASE_DIR / "uploads" / "users"
@@ -59,6 +57,7 @@ UPLOAD_DIR.mkdir(
 # =====================================================
 # FILE SETTINGS
 # =====================================================
+
 SUPPORTED_EXTENSIONS = {
     ".pdf",
     ".docx",
@@ -75,6 +74,7 @@ SUPPORTED_EXTENSIONS = {
     ".html",
     ".css",
     ".sql",
+    ".java",
 }
 
 
@@ -108,12 +108,7 @@ def store_uploaded_file(
     db
 ):
 
-    # Get file extension
     extension = Path(filename).suffix.lower()
-
-    # -------------------------------------------------
-    # Validate file extension
-    # -------------------------------------------------
 
     if extension not in SUPPORTED_EXTENSIONS:
 
@@ -122,20 +117,12 @@ def store_uploaded_file(
             detail="Unsupported file type."
         )
 
-    # -------------------------------------------------
-    # Validate empty file
-    # -------------------------------------------------
-
     if not file_content:
 
         raise HTTPException(
             status_code=400,
             detail="Uploaded file is empty."
         )
-
-    # -------------------------------------------------
-    # Validate file size
-    # -------------------------------------------------
 
     if len(file_content) > MAX_FILE_SIZE:
 
@@ -144,15 +131,7 @@ def store_uploaded_file(
             detail="File size exceeds 10 MB limit."
         )
 
-    # -------------------------------------------------
-    # Create user folder
-    # -------------------------------------------------
-
     user_folder = get_user_folder(user_id)
-
-    # -------------------------------------------------
-    # Generate unique filename
-    # -------------------------------------------------
 
     stored_filename = f"{uuid.uuid4().hex}{extension}"
 
@@ -160,23 +139,12 @@ def store_uploaded_file(
 
     try:
 
-        # =================================================
-        # STEP 1: SAVE PHYSICAL FILE
-        # =================================================
-
+        # STEP 1: save the physical file
         with open(file_path, "wb") as buffer:
 
             buffer.write(file_content)
 
-        # =================================================
-        # STEP 2: SAVE METADATA IN MYSQL
-        # =================================================
-
-        # Actual file bytes are stored in the uploads folder.
-        # MySQL stores metadata only.
-        #
-        # file_content is intentionally excluded from INSERT.
-
+        # STEP 2: save metadata in MySQL only
         result = db.execute(
             text("""
                 INSERT INTO uploaded_files
@@ -205,12 +173,8 @@ def store_uploaded_file(
             }
         )
 
-        # Commit database changes
         db.commit()
 
-        # =================================================
-        # STEP 3: RETURN FILE INFORMATION
-        # =================================================
         return {
             "file_id": result.lastrowid,
             "filename": filename,
@@ -219,14 +183,11 @@ def store_uploaded_file(
             "file_size": len(file_content),
             "file_path": str(file_path)
         }
-       
 
     except Exception:
 
-        # Rollback database changes
         db.rollback()
 
-        # Delete physical file if database insert failed
         if file_path.exists():
 
             try:
@@ -255,29 +216,13 @@ async def upload_file(
 
     try:
 
-        # -------------------------------------------------
-        # Get authenticated user ID
-        # -------------------------------------------------
-
         user_id = current_user["id"]
-
-        # -------------------------------------------------
-        # Clean filename
-        # -------------------------------------------------
 
         filename = os.path.basename(
             file.filename or "uploaded_file"
         )
 
-        # -------------------------------------------------
-        # Read file
-        # -------------------------------------------------
-
         file_content = await file.read()
-
-        # -------------------------------------------------
-        # Store file
-        # -------------------------------------------------
 
         file_data = store_uploaded_file(
             user_id=user_id,
@@ -285,10 +230,6 @@ async def upload_file(
             file_content=file_content,
             db=db
         )
-
-        # -------------------------------------------------
-        # Return success response
-        # -------------------------------------------------
 
         return {
             "message": "File uploaded successfully.",
@@ -328,15 +269,7 @@ def get_uploaded_files(
 
     try:
 
-        # -------------------------------------------------
-        # Get authenticated user ID
-        # -------------------------------------------------
-
         user_id = current_user["id"]
-
-        # -------------------------------------------------
-        # Retrieve file metadata
-        # -------------------------------------------------
 
         result = db.execute(
             text("""
@@ -356,10 +289,6 @@ def get_uploaded_files(
         )
 
         files = result.mappings().all()
-
-        # -------------------------------------------------
-        # Return files
-        # -------------------------------------------------
 
         return {
             "files": [
@@ -393,22 +322,13 @@ def download_file(
 
 ):
 
-    # -------------------------------------------------
-    # Get authenticated user
-    # -------------------------------------------------
-
     user_id = current_user["id"]
-
-    # -------------------------------------------------
-    # Get file metadata
-    # -------------------------------------------------
 
     result = db.execute(
         text("""
             SELECT
                 filename,
-                stored_filename,
-                file_content
+                stored_filename
             FROM uploaded_files
             WHERE id = :file_id
             AND user_id = :user_id
@@ -421,10 +341,6 @@ def download_file(
 
     file_record = result.mappings().first()
 
-    # -------------------------------------------------
-    # Check file existence
-    # -------------------------------------------------
-
     if not file_record:
 
         raise HTTPException(
@@ -434,55 +350,30 @@ def download_file(
 
     stored_filename = file_record["stored_filename"]
 
-    # =================================================
-    # DOWNLOAD FROM PHYSICAL UPLOAD FOLDER
-    # =================================================
+    if not stored_filename:
 
-    if stored_filename:
-
-        file_path = (
-            UPLOAD_DIR
-            / str(user_id)
-            / stored_filename
+        raise HTTPException(
+            status_code=404,
+            detail="File content not found."
         )
 
-        if not file_path.exists():
+    file_path = (
+        UPLOAD_DIR
+        / str(user_id)
+        / stored_filename
+    )
 
-            raise HTTPException(
-                status_code=404,
-                detail="Physical file not found."
-            )
+    if not file_path.exists():
 
-        return FileResponse(
-            path=str(file_path),
-            filename=file_record["filename"],
-            media_type="application/octet-stream"
+        raise HTTPException(
+            status_code=404,
+            detail="Physical file not found."
         )
 
-    # =================================================
-    # FALLBACK: OLD FILES STORED IN MYSQL
-    # =================================================
-
-    file_content = file_record["file_content"]
-
-    if file_content:
-
-        return StreamingResponse(
-            BytesIO(file_content),
-            media_type="application/octet-stream",
-            headers={
-                "Content-Disposition":
-                    f'attachment; filename="{file_record["filename"]}"'
-            }
-        )
-
-    # -------------------------------------------------
-    # File not found
-    # -------------------------------------------------
-
-    raise HTTPException(
-        status_code=404,
-        detail="File content not found."
+    return FileResponse(
+        path=str(file_path),
+        filename=file_record["filename"],
+        media_type="application/octet-stream"
     )
 
 
@@ -503,15 +394,7 @@ def delete_file(
 
     try:
 
-        # -------------------------------------------------
-        # Get authenticated user
-        # -------------------------------------------------
-
         user_id = current_user["id"]
-
-        # -------------------------------------------------
-        # Find file
-        # -------------------------------------------------
 
         result = db.execute(
             text("""
@@ -529,10 +412,6 @@ def delete_file(
 
         file_record = result.mappings().first()
 
-        # -------------------------------------------------
-        # Validate file
-        # -------------------------------------------------
-
         if not file_record:
 
             raise HTTPException(
@@ -541,10 +420,6 @@ def delete_file(
             )
 
         stored_filename = file_record["stored_filename"]
-
-        # =================================================
-        # STEP 1: DELETE PHYSICAL FILE
-        # =================================================
 
         if stored_filename:
 
@@ -557,10 +432,6 @@ def delete_file(
             if file_path.exists():
 
                 file_path.unlink()
-
-        # =================================================
-        # STEP 2: DELETE DATABASE RECORD
-        # =================================================
 
         db.execute(
             text("""
@@ -576,9 +447,11 @@ def delete_file(
 
         db.commit()
 
-        # -------------------------------------------------
-        # Return success
-        # -------------------------------------------------
+        # Remove this file's vectors from the local RAG index
+        try:
+            delete_vectors(user_id, file_id)
+        except Exception:
+            print("Could not remove vectors for file", file_id)
 
         return {
             "message": "File deleted successfully."

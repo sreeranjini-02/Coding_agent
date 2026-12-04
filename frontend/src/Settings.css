@@ -1,0 +1,148 @@
+/* =========================================
+   ZENEX SETTINGS - LIGHT BLUE THEME
+========================================= */
+
+.settings-page {
+  min-height: 100vh;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 40px 16px;
+  background: #f7fbff;
+  color: #24364b;
+  font-family: var(--font);
+}
+
+.settings-card {
+  width: 100%;
+  max-width: 560px;
+  padding: 28px;
+  border-radius: 14px;
+  background: #ffffff;
+  border: 1px solid #d7e8f8;
+  box-shadow: 0 4px 18px rgba(35, 110, 180, 0.07);
+}
+
+.settings-card h1 {
+  margin: 0 0 6px;
+  font-size: 22px;
+  color: #183b60;
+}
+
+.settings-back {
+  background: transparent;
+  border: none;
+  color: #258bea;
+  font-size: 14px;
+  padding: 0;
+  margin-bottom: 18px;
+  cursor: pointer;
+}
+
+.settings-back:hover {
+  color: #126bc0;
+}
+
+.settings-muted {
+  color: #788da3;
+  font-size: 14px;
+  margin: 0 0 20px;
+}
+
+.settings-form {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.settings-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 14px;
+  color: #34536f;
+}
+
+.settings-field select {
+  height: 40px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid #d5e5f5;
+  background: #ffffff;
+  color: #344b63;
+  font-size: 14px;
+  outline: none;
+}
+
+.settings-field select:focus {
+  border-color: #258bea;
+  box-shadow: 0 0 0 3px rgba(37, 139, 234, 0.12);
+}
+
+.settings-check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 14px;
+  color: #45617d;
+  cursor: pointer;
+}
+
+.settings-check input {
+  accent-color: #258bea;
+}
+
+.settings-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 6px;
+}
+
+.settings-save {
+  padding: 10px 20px;
+  border-radius: 9px;
+  border: none;
+  background: #258bea;
+  color: #ffffff;
+  font-weight: 600;
+  cursor: pointer;
+  transition: 0.2s ease;
+}
+
+.settings-save:hover {
+  background: #1474cc;
+  box-shadow: 0 4px 12px rgba(37, 139, 234, 0.2);
+}
+
+.settings-save:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.settings-status {
+  color: #16865b;
+  font-size: 14px;
+}
+
+.settings-error {
+  padding: 12px;
+  border-radius: 8px;
+  background: #fff0f0;
+  border: 1px solid #ffd4d4;
+  color: #d14343;
+  font-size: 14px;
+  margin-bottom: 14px;
+}
+
+/* RESPONSIVE */
+
+@media (max-width: 768px) {
+  .settings-page {
+    padding: 20px 12px;
+  }
+
+  .settings-card {
+    padding: 22px;
+  }
+}
